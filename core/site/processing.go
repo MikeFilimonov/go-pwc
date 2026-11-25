@@ -53,7 +53,7 @@ func (crawler *Crawler) processPage(ctx context.Context, item *pages.Item) {
 			return
 		}
 
-		page = nil
+		//page = nil
 
 		for _, element := range hrefs {
 			crawler.handleURL(pageURLValue, element, item.Level)
