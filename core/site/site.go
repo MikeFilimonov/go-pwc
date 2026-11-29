@@ -11,9 +11,8 @@ import (
 )
 
 const (
-	initialLevel            = 0
-	workerLimit             = 9
-	gracefulShutdownTimeout = 5
+	initialLevel = 0
+	workerLimit  = 9
 )
 
 type Crawler struct {
@@ -22,15 +21,17 @@ type Crawler struct {
 	startURL string
 	seenSet  pages.PagesSeen
 	stats    pages.Stats
+	timeout  time.Duration
 	fetcher  web.Fetcher
 	mtx      sync.Mutex
 }
 
-func Crawl(ctx context.Context, input string, maxDepth int) (*pages.Stats, error) {
+func Crawl(ctx context.Context, input string, maxDepth int, shutdownTimeout time.Duration) (*pages.Stats, error) {
 
 	crawler := Crawler{
 		buffer:   pages.Buffer{},
 		maxDepth: maxDepth,
+		timeout:  shutdownTimeout,
 		startURL: input,
 		seenSet:  pages.PagesSeen{},
 		stats:    pages.Stats{},
@@ -44,7 +45,7 @@ func Crawl(ctx context.Context, input string, maxDepth int) (*pages.Stats, error
 func (crawler *Crawler) crawl(ctx context.Context) (*pages.Stats, error) {
 
 	completed := make(chan (struct{}))
-	graceDuration := time.Second * gracefulShutdownTimeout
+	graceDuration := crawler.timeout
 
 	requestCtx := context.WithoutCancel(ctx)
 	cancellationContext, cancelFunc := context.WithCancel(requestCtx)

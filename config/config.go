@@ -5,25 +5,32 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 )
 
 type Config struct {
-	MaxDepth   int
-	InitialURL string
+	MaxDepth        int
+	InitialURL      string
+	ShutdownTimeout time.Duration
 }
 
-const defaultMaxDepth int = 5
+const (
+	defaultMaxDepth        int           = 5
+	defaultShutdownTimeout time.Duration = 10 * time.Second
+)
 
 func Load(args []string, output io.Writer) (*Config, error) {
 
 	set := flag.NewFlagSet("pwc", flag.ContinueOnError)
 
-	usage := "parallel web crawler max depth (5, by default)"
-	maxDepth := defaultMaxDepth
+	maxDepthHelp := "parallel web crawler max depth (5, by default)"
+	timeoutHelp := "Time allowed for active requests to finish after stopping, before cancellation"
 
+	maxDepth := defaultMaxDepth
+	shutdownTimeout := defaultShutdownTimeout
 	set.SetOutput(output)
 
-	set.Func("maxDepth", usage, func(value string) error {
+	set.Func("maxDepth", maxDepthHelp, func(value string) error {
 
 		result, err := strconv.Atoi(value)
 		if err != nil {
@@ -34,6 +41,22 @@ func Load(args []string, output io.Writer) (*Config, error) {
 		}
 		maxDepth = result
 
+		return nil
+
+	})
+
+	set.Func("shutdownTimeout", timeoutHelp, func(value string) error {
+
+		result, err := time.ParseDuration(value)
+		if err != nil {
+			return err
+		}
+
+		if result < time.Second*0 {
+			return fmt.Errorf("please, use a non-negative graceful shutdown duration period")
+		}
+
+		shutdownTimeout = result
 		return nil
 
 	})
@@ -58,8 +81,9 @@ func Load(args []string, output io.Writer) (*Config, error) {
 	}
 
 	config := Config{
-		MaxDepth:   maxDepth,
-		InitialURL: set.Arg(0),
+		InitialURL:      set.Arg(0),
+		MaxDepth:        maxDepth,
+		ShutdownTimeout: shutdownTimeout,
 	}
 
 	return &config, nil

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MikeFilimonov/go-pwc/core/links"
 	"github.com/MikeFilimonov/go-pwc/core/pages"
@@ -41,22 +42,23 @@ func TestCrawl(t *testing.T) {
 	cases := []struct {
 		name         string
 		maxDepth     int
+		timeout      time.Duration
 		input        string
 		metasite     map[string]string
 		stats        pages.Stats
 		expectedUrls []string
 	}{
-		{"one_level_deep", 1, "http://it.works/main",
+		{"one_level_deep", 1, 10 * time.Second, "http://it.works/main",
 			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
 			[]string{"/main"}},
-		{"a_level_deeper", 2, "http://it.works/main",
+		{"a_level_deeper", 2, 10 * time.Second, "http://it.works/main",
 			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
 			[]string{
 				"/main",
 				"/main/news.html",
 				"/main/about.html",
 			}},
-		{"level_3", 3, "http://it.works/main",
+		{"level_3", 3, 10 * time.Second, "http://it.works/main",
 			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
 			[]string{
 				"/main",
@@ -66,7 +68,7 @@ func TestCrawl(t *testing.T) {
 				"/main/news/economy.html",
 				"/home.html",
 			}},
-		{"crosslinks", 4, "http://it.works/main",
+		{"crosslinks", 4, 10 * time.Second, "http://it.works/main",
 			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
 			[]string{
 				"/main",
@@ -86,6 +88,7 @@ func TestCrawl(t *testing.T) {
 			seenSet := make(map[string]struct{})
 			input := v.input
 			maxDepth := v.maxDepth
+			timeout := v.timeout
 
 			v.stats.TotalBytes = totalBytes(t, v.expectedUrls, input, v.metasite)
 			v.stats.LinksFound = len(v.expectedUrls)
@@ -116,6 +119,7 @@ func TestCrawl(t *testing.T) {
 			crawler := Crawler{
 				buffer:   pages.Buffer{},
 				maxDepth: maxDepth,
+				timeout:  timeout,
 				startURL: input,
 				seenSet:  pages.PagesSeen{},
 				stats:    pages.Stats{},

@@ -37,7 +37,7 @@ func main() {
 		syscall.SIGTERM)
 	defer stopSignals()
 
-	stats, err := site.Crawl(ctx, input, params.MaxDepth)
+	stats, err := site.Crawl(ctx, input, params.MaxDepth, params.ShutdownTimeout)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Println(err)
 		os.Exit(1)
