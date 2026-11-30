@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	initialLevel = 0
-	workerLimit  = 9
+	initialLevel         = 0
+	workerLimitByDefault = 9
 )
 
 type Crawler struct {
@@ -38,11 +38,15 @@ func Crawl(ctx context.Context, input string, maxDepth int, shutdownTimeout time
 		fetcher:  web.Fetcher{},
 	}
 
-	return crawler.crawl(ctx)
+	return crawler.crawl(ctx, workerLimitByDefault)
 
 }
 
-func (crawler *Crawler) crawl(ctx context.Context) (*pages.Stats, error) {
+func (crawler *Crawler) crawl(ctx context.Context, workerLimit int) (*pages.Stats, error) {
+
+	if workerLimit <= 0 {
+		workerLimit = workerLimitByDefault
+	}
 
 	completed := make(chan (struct{}))
 	graceDuration := crawler.timeout
@@ -55,7 +59,7 @@ func (crawler *Crawler) crawl(ctx context.Context) (*pages.Stats, error) {
 	var jobs sync.WaitGroup
 
 	crawler.handleURL(crawler.startURL, crawler.startURL, initialLevel)
-	crawler.fetcher.Init(nil)
+	crawler.fetcher.Init(&web.FetcherConfig{MaxIdleConnsPerHost: workerLimit})
 
 	workerTracker.Go(func() {
 		watcher(ctx, completed, graceDuration, cancelFunc)
@@ -76,44 +80,17 @@ func (crawler *Crawler) crawl(ctx context.Context) (*pages.Stats, error) {
 
 	}
 
-GracefulShutdown:
-
 	for {
-
-		crawler.mtx.Lock()
-		itemsToHandle := len(crawler.buffer.Items)
-		crawler.mtx.Unlock()
-		if itemsToHandle == 0 {
+		if !scheduleJobs(ctx, crawler, &jobs, source) {
 			break
 		}
-
-		for range itemsToHandle {
-
-			if ctx.Err() != nil {
-				break GracefulShutdown
-			}
-
-			crawler.mtx.Lock()
-			page, success := crawler.buffer.Dequeue()
-			crawler.mtx.Unlock()
-			if success {
-				jobs.Add(1)
-				select {
-				case source <- page:
-				case <-ctx.Done():
-					jobs.Done()
-					break GracefulShutdown
-				}
-
-			}
-		}
-
 		jobs.Wait()
 	}
 	close(source)
 	jobs.Wait()
 	close(completed)
 	workerTracker.Wait()
+	crawler.fetcher.Cleanup()
 	// cleanup after a graceful shutdown termination
 	crawler.buffer = pages.Buffer{}
 	crawler.stats.LinksFound = crawler.seenSet.Len()
@@ -169,5 +146,38 @@ func watcher(stopContext context.Context, completed <-chan struct{}, graceTimeou
 	case <-timer.C:
 		cancelCallback()
 	}
+
+}
+
+func scheduleJobs(ctx context.Context, crawler *Crawler, jobs *sync.WaitGroup, source chan (pages.Item)) bool {
+
+	crawler.mtx.Lock()
+	itemsToHandle := len(crawler.buffer.Items)
+	crawler.mtx.Unlock()
+	if itemsToHandle == 0 {
+		return false
+	}
+
+	for range itemsToHandle {
+
+		if ctx.Err() != nil {
+			return false
+		}
+
+		crawler.mtx.Lock()
+		page, success := crawler.buffer.Dequeue()
+		crawler.mtx.Unlock()
+		if success {
+			jobs.Add(1)
+			select {
+			case source <- page:
+			case <-ctx.Done():
+				jobs.Done()
+				return false
+			}
+
+		}
+	}
+	return true
 
 }

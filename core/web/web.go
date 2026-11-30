@@ -12,7 +12,7 @@ import (
 
 const (
 	DefaultFetcherTimeout = 10 * time.Second
-	ContentTypeFieldName  = "Content-Type"
+	ContentTypeFieldName  = "content-type"
 	HtmlHeaderValue       = "text/html"
 )
 
@@ -23,8 +23,9 @@ var (
 )
 
 type Fetcher struct {
-	timeout time.Duration
-	client  *http.Client
+	timeout       time.Duration
+	client        *http.Client
+	ownsTransport bool // remembers who is responsible for cleanup
 }
 
 type Page struct {
@@ -32,19 +33,51 @@ type Page struct {
 	Body []byte
 }
 
-func (f *Fetcher) Init(presets *http.Client) {
+type FetcherConfig struct {
+	Client              *http.Client
+	MaxIdleConnsPerHost int
+}
+
+func (f *Fetcher) Cleanup() {
+	if f.ownsTransport && f.client != nil {
+		f.client.CloseIdleConnections()
+	}
+}
+
+func (f *Fetcher) Init(config *FetcherConfig) {
 
 	if f.timeout == 0 {
 		f.timeout = DefaultFetcherTimeout
 	}
 
-	if f.client == nil {
-		f.client = &http.Client{Timeout: f.timeout}
+	configExists := config != nil
+
+	if configExists && config.Client != nil {
+		f.client = config.Client
+		f.ownsTransport = false
+		return
 	}
 
-	if presets != nil {
-		f.client = presets
+	// create a new client only when the one is missing
+	if f.client != nil {
+		return
 	}
+
+	//own client to add more idle connections to boost efficiency
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if configExists && config.MaxIdleConnsPerHost > transport.MaxIdleConnsPerHost {
+		transport.MaxIdleConnsPerHost = config.MaxIdleConnsPerHost
+	}
+
+	if transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
+		transport.MaxIdleConns = transport.MaxIdleConnsPerHost
+	}
+
+	f.client = &http.Client{
+		Timeout:   f.timeout,
+		Transport: transport,
+	}
+	f.ownsTransport = true
 
 }
 
@@ -66,7 +99,7 @@ func (f *Fetcher) Fetch(ctx context.Context, url string) (*Page, error) {
 		return nil, fmt.Errorf("%w: %d", ErrBadStatus, resp.StatusCode)
 	}
 
-	hdrValue := resp.Header.Get(ContentTypeFieldName)
+	hdrValue := strings.ToLower(resp.Header.Get(ContentTypeFieldName))
 	if !strings.HasPrefix(hdrValue, HtmlHeaderValue) {
 		return nil, ErrUnparsableHTML
 	}

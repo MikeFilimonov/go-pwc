@@ -111,10 +111,12 @@ func TestCrawl(t *testing.T) {
 
 			defer transport.CloseIdleConnections()
 
-			config := &http.Client{
-				Timeout:   web.DefaultFetcherTimeout,
-				Transport: transport,
-			}
+			config := web.FetcherConfig{
+				Client: &http.Client{
+					Timeout:   web.DefaultFetcherTimeout,
+					Transport: transport,
+				},
+				MaxIdleConnsPerHost: 2}
 
 			crawler := Crawler{
 				buffer:   pages.Buffer{},
@@ -126,9 +128,9 @@ func TestCrawl(t *testing.T) {
 				fetcher:  web.Fetcher{},
 			}
 
-			crawler.fetcher.Init(config)
+			crawler.fetcher.Init(&config)
 
-			results, err := crawler.crawl(ctx)
+			results, err := crawler.crawl(ctx, workerLimitByDefault)
 
 			if err != nil {
 				t.Errorf("unexpected error: %v", err)
@@ -198,10 +200,11 @@ func TestCrawlContinueAfterFetchError(t *testing.T) {
 
 	defer transport.CloseIdleConnections()
 
-	config := &http.Client{
+	config := web.FetcherConfig{Client: &http.Client{
 		Timeout:   web.DefaultFetcherTimeout,
 		Transport: transport,
-	}
+	},
+		MaxIdleConnsPerHost: 2}
 
 	crawler := Crawler{
 		buffer:   pages.Buffer{},
@@ -212,9 +215,9 @@ func TestCrawlContinueAfterFetchError(t *testing.T) {
 		fetcher:  web.Fetcher{},
 	}
 
-	crawler.fetcher.Init(config)
+	crawler.fetcher.Init(&config)
 
-	results, err := crawler.crawl(ctx)
+	results, err := crawler.crawl(ctx, workerLimitByDefault)
 
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
@@ -276,10 +279,11 @@ func TestCrawlFiltersDomains(t *testing.T) {
 
 	defer transport.CloseIdleConnections()
 
-	config := &http.Client{
-		Timeout:   web.DefaultFetcherTimeout,
-		Transport: transport,
-	}
+	config := web.FetcherConfig{
+		Client: &http.Client{
+			Timeout:   web.DefaultFetcherTimeout,
+			Transport: transport},
+		MaxIdleConnsPerHost: 2}
 
 	crawler := Crawler{
 		buffer:   pages.Buffer{},
@@ -290,9 +294,9 @@ func TestCrawlFiltersDomains(t *testing.T) {
 		fetcher:  web.Fetcher{},
 	}
 
-	crawler.fetcher.Init(config)
+	crawler.fetcher.Init(&config)
 
-	results, err := crawler.crawl(ctx)
+	results, err := crawler.crawl(ctx, workerLimitByDefault)
 
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)

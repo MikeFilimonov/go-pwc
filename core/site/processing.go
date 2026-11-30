@@ -2,9 +2,7 @@ package site
 
 import (
 	"context"
-	"fmt"
 	"net/url"
-	"time"
 
 	"github.com/MikeFilimonov/go-pwc/core/links"
 	"github.com/MikeFilimonov/go-pwc/core/pages"
@@ -44,7 +42,7 @@ func (crawler *Crawler) processPage(ctx context.Context, item *pages.Item) {
 	crawler.stats.PageCount++
 	crawler.stats.TotalBytes += len(page.Body)
 	crawler.mtx.Unlock()
-	fmt.Printf("[%v]: url:%s, level: %v \n", time.Now(), pageURLValue, item.Level)
+	//	fmt.Printf("[%v]: url:%s, level: %v \n", time.Now(), pageURLValue, item.Level)
 
 	if item.Level < crawler.maxDepth {
 		hrefs, err := pages.Parse(page.Body)
@@ -52,8 +50,6 @@ func (crawler *Crawler) processPage(ctx context.Context, item *pages.Item) {
 		if err != nil {
 			return
 		}
-
-		//page = nil
 
 		for _, element := range hrefs {
 			crawler.handleURL(pageURLValue, element, item.Level)

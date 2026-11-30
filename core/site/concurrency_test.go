@@ -119,9 +119,12 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 
 			defer transport.CloseIdleConnections()
 
-			config := &http.Client{
-				Timeout:   web.DefaultFetcherTimeout,
-				Transport: transport,
+			config := web.FetcherConfig{
+				Client: &http.Client{
+					Timeout:   web.DefaultFetcherTimeout,
+					Transport: transport,
+				},
+				MaxIdleConnsPerHost: 2,
 			}
 
 			crawler := Crawler{
@@ -133,12 +136,12 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 				fetcher:  web.Fetcher{},
 			}
 
-			crawler.fetcher.Init(config)
+			crawler.fetcher.Init(&config)
 
 			timer := time.After(timeout)
 
 			go func() {
-				stats, failure = crawler.crawl(ctx)
+				stats, failure = crawler.crawl(ctx, workerLimitByDefault)
 				close(crawlery)
 			}()
 
