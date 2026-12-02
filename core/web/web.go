@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -36,6 +38,8 @@ type Page struct {
 type FetcherConfig struct {
 	Client              *http.Client
 	MaxIdleConnsPerHost int
+	Limiter             *rate.Limiter
+	AdmissionContext    context.Context
 }
 
 func (f *Fetcher) Cleanup() {
@@ -53,31 +57,56 @@ func (f *Fetcher) Init(config *FetcherConfig) {
 	configExists := config != nil
 
 	if configExists && config.Client != nil {
+
+		// specifying rate-limiting adapter
+
 		f.client = config.Client
 		f.ownsTransport = false
-		return
+	} else if f.client == nil {
+
+		//own client to add more idle connections to boost efficiency
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if configExists && config.MaxIdleConnsPerHost > transport.MaxIdleConnsPerHost {
+			transport.MaxIdleConnsPerHost = config.MaxIdleConnsPerHost
+		}
+
+		if transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
+			transport.MaxIdleConns = transport.MaxIdleConnsPerHost
+		}
+
+		f.client = &http.Client{
+			Timeout:   f.timeout,
+			Transport: transport,
+		}
+		f.ownsTransport = true
 	}
 
-	// create a new client only when the one is missing
-	if f.client != nil {
-		return
-	}
+	if configExists && config.Limiter != nil {
 
-	//own client to add more idle connections to boost efficiency
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if configExists && config.MaxIdleConnsPerHost > transport.MaxIdleConnsPerHost {
-		transport.MaxIdleConnsPerHost = config.MaxIdleConnsPerHost
-	}
+		clientCopy := *f.client
+		base := clientCopy.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		//prevents putting another rate limiter around an existing one when Init is called again with a limiter
+		if wrapped, ok := base.(*rateLimitedTransport); ok {
+			base = wrapped.base
+		}
 
-	if transport.MaxIdleConns < transport.MaxIdleConnsPerHost {
-		transport.MaxIdleConns = transport.MaxIdleConnsPerHost
-	}
+		admissionCtx := config.AdmissionContext
+		if admissionCtx == nil {
+			admissionCtx = context.Background()
+		}
 
-	f.client = &http.Client{
-		Timeout:   f.timeout,
-		Transport: transport,
+		clientCopy.Transport = &rateLimitedTransport{
+			base:             base,
+			limiter:          config.Limiter,
+			admissionContext: admissionCtx,
+		}
+
+		f.client = &clientCopy
+
 	}
-	f.ownsTransport = true
 
 }
 

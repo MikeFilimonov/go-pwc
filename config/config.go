@@ -12,11 +12,15 @@ type Config struct {
 	MaxDepth        int
 	InitialURL      string
 	ShutdownTimeout time.Duration
+	RequestInterval time.Duration
+	BurstCapacity   int
 }
 
 const (
 	defaultMaxDepth        int           = 5
 	defaultShutdownTimeout time.Duration = 10 * time.Second
+	defaultRequestInterval time.Duration = 200 * time.Millisecond
+	defaultBurstCapacity   int           = 1
 )
 
 func Load(args []string, output io.Writer) (*Config, error) {
@@ -84,6 +88,8 @@ func Load(args []string, output io.Writer) (*Config, error) {
 		InitialURL:      set.Arg(0),
 		MaxDepth:        maxDepth,
 		ShutdownTimeout: shutdownTimeout,
+		RequestInterval: defaultRequestInterval,
+		BurstCapacity:   defaultBurstCapacity,
 	}
 
 	return &config, nil

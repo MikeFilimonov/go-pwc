@@ -2,12 +2,14 @@ package site
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/MikeFilimonov/go-pwc/core/links"
 	"github.com/MikeFilimonov/go-pwc/core/pages"
 	"github.com/MikeFilimonov/go-pwc/core/web"
+	"golang.org/x/time/rate"
 )
 
 const (
@@ -16,26 +18,37 @@ const (
 )
 
 type Crawler struct {
-	buffer   pages.Buffer
-	maxDepth int
-	startURL string
-	seenSet  pages.PagesSeen
-	stats    pages.Stats
-	timeout  time.Duration
-	fetcher  web.Fetcher
-	mtx      sync.Mutex
+	buffer             pages.Buffer
+	maxDepth           int
+	startURL           string
+	seenSet            pages.PagesSeen
+	stats              pages.Stats
+	timeout            time.Duration
+	fetcher            web.Fetcher
+	mtx                sync.Mutex
+	ratelimitingParams RateLimitingParams
 }
 
-func Crawl(ctx context.Context, input string, maxDepth int, shutdownTimeout time.Duration) (*pages.Stats, error) {
+type RateLimitingParams struct {
+	RequestInterval time.Duration
+	BurstCapacity   int
+}
+
+func Crawl(ctx context.Context, input string, maxDepth int, shutdownTimeout time.Duration, rateLimitingConfig RateLimitingParams) (*pages.Stats, error) {
+
+	if rateLimitingConfig.RequestInterval <= 0 || rateLimitingConfig.BurstCapacity <= 0 {
+		return nil, fmt.Errorf("request interval and burst capacity should be greater than zero")
+	}
 
 	crawler := Crawler{
-		buffer:   pages.Buffer{},
-		maxDepth: maxDepth,
-		timeout:  shutdownTimeout,
-		startURL: input,
-		seenSet:  pages.PagesSeen{},
-		stats:    pages.Stats{},
-		fetcher:  web.Fetcher{},
+		buffer:             pages.Buffer{},
+		maxDepth:           maxDepth,
+		timeout:            shutdownTimeout,
+		startURL:           input,
+		seenSet:            pages.PagesSeen{},
+		stats:              pages.Stats{},
+		fetcher:            web.Fetcher{},
+		ratelimitingParams: rateLimitingConfig,
 	}
 
 	return crawler.crawl(ctx, workerLimitByDefault)
@@ -58,8 +71,21 @@ func (crawler *Crawler) crawl(ctx context.Context, workerLimit int) (*pages.Stat
 	var workerTracker sync.WaitGroup
 	var jobs sync.WaitGroup
 
+	var rateLimiter *rate.Limiter
+	params := crawler.ratelimitingParams
+	if params.BurstCapacity > 0 && params.RequestInterval > 0 {
+		rateLimiter = rate.NewLimiter(
+			rate.Every(params.RequestInterval),
+			params.BurstCapacity,
+		)
+	}
+
 	crawler.handleURL(crawler.startURL, crawler.startURL, initialLevel)
-	crawler.fetcher.Init(&web.FetcherConfig{MaxIdleConnsPerHost: workerLimit})
+	crawler.fetcher.Init(&web.FetcherConfig{
+		MaxIdleConnsPerHost: workerLimit,
+		Limiter:             rateLimiter,
+		AdmissionContext:    ctx,
+	})
 
 	workerTracker.Go(func() {
 		watcher(ctx, completed, graceDuration, cancelFunc)
