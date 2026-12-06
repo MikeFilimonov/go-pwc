@@ -52,6 +52,9 @@ func TestLoad(t *testing.T) {
 		{"500ms rate - limiting, burst capacity of 3",
 			[]string{"-maxDepth=3", "-shutdownTimeout=10s", "-requestInterval=500ms", "-burstCapacity=3", "https://a.com"},
 			3, time.Second * 10, nil, false, time.Millisecond * 500, 3, "", "https://a.com"},
+		{"0 rate - limiting, burst capacity of 0",
+			[]string{"-maxDepth=3", "-shutdownTimeout=10s", "-requestInterval=0ms", "-burstCapacity=0", "https://a.com"},
+			3, time.Second * 10, nil, true, time.Second * 0, 0, "", "https://a.com"},
 	}
 
 	for _, item := range cases {
