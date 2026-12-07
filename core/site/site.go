@@ -69,7 +69,8 @@ func (crawler *Crawler) crawl(ctx context.Context, workerLimit int) (*pages.Stat
 	defer cancelFunc()
 	source := make(chan (pages.Item))
 	var workerTracker sync.WaitGroup
-	var jobs sync.WaitGroup
+
+	jobCompletions := make(chan struct{}, workerLimit)
 
 	var rateLimiter *rate.Limiter
 	params := crawler.ratelimitingParams
@@ -100,20 +101,14 @@ func (crawler *Crawler) crawl(ctx context.Context, workerLimit int) (*pages.Stat
 				if ctx.Err() == nil {
 					crawler.processPage(cancellationContext, &page)
 				}
-				jobs.Done()
+				jobCompletions <- struct{}{}
 			}
 		})
 
 	}
 
-	for {
-		if !scheduleJobs(ctx, crawler, &jobs, source) {
-			break
-		}
-		jobs.Wait()
-	}
+	scheduleJobs(ctx, crawler, source, jobCompletions)
 	close(source)
-	jobs.Wait()
 	close(completed)
 	workerTracker.Wait()
 	crawler.fetcher.Cleanup()
@@ -175,35 +170,50 @@ func watcher(stopContext context.Context, completed <-chan struct{}, graceTimeou
 
 }
 
-func scheduleJobs(ctx context.Context, crawler *Crawler, jobs *sync.WaitGroup, source chan (pages.Item)) bool {
+func scheduleJobs(ctx context.Context, crawler *Crawler, source chan (pages.Item), jobCompletions chan (struct{})) {
 
-	crawler.mtx.Lock()
-	itemsToHandle := len(crawler.buffer.Items)
-	crawler.mtx.Unlock()
-	if itemsToHandle == 0 {
-		return false
-	}
+	unfinishedJobsCount := 0
+	for {
 
-	for range itemsToHandle {
-
-		if ctx.Err() != nil {
-			return false
-		}
+		var next pages.Item
+		var jobsToWorkers chan<- pages.Item
 
 		crawler.mtx.Lock()
-		page, success := crawler.buffer.Dequeue()
+		hasQueuedJobs := len(crawler.buffer.Items) > 0
+		if hasQueuedJobs {
+			next = crawler.buffer.Items[0]
+			jobsToWorkers = source
+		}
 		crawler.mtx.Unlock()
-		if success {
-			jobs.Add(1)
-			select {
-			case source <- page:
-			case <-ctx.Done():
-				jobs.Done()
-				return false
+
+		if unfinishedJobsCount == 0 && !hasQueuedJobs {
+			return
+		}
+
+		select {
+		case jobsToWorkers <- next:
+
+			crawler.mtx.Lock()
+			crawler.buffer.Dequeue()
+			crawler.mtx.Unlock()
+			unfinishedJobsCount++
+
+		case <-jobCompletions:
+
+			unfinishedJobsCount--
+
+		case <-ctx.Done():
+
+			for unfinishedJobsCount > 0 {
+
+				<-jobCompletions
+				unfinishedJobsCount--
+
 			}
+			return
 
 		}
+
 	}
-	return true
 
 }
