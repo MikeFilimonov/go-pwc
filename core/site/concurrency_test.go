@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MikeFilimonov/go-pwc/core/pages"
@@ -21,30 +23,43 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 	metasite := map[string]string{
 		"http://it.works/main": `<p>
 			<a class="c" href="/main/a.html">A</a>
-			<a class="c" href="/main/b.html">B</a>	
+			<a class="c" href="/main/b.html">B</a>
 		</p>`,
 		"http://it.works/main/a.html": `<p>
 			<a class="c" href="http://it.works/main/a.html">A</a>
 		</p>`,
 		"http://it.works/main/b.html": `<p>
-			<a class="c" href="http://it.works/main/b.html">B</a>	
+			<a class="c" href="http://it.works/main/b.html">B</a>
+			<a class="c" href="/main/b/c.html">C</a>		
+		</p>`,
+		"http://it.works/main/b/c.html": `<p>
+			<a class="c" href="http://it.works/main/b/c.html">C</a>	
 		</p>`,
 	}
 
 	cases := []struct {
-		name         string
-		maxDepth     int
-		input        string
-		metasite     map[string]string
-		stats        pages.Stats
-		expectedUrls []string
+		name           string
+		maxDepth       int
+		input          string
+		metasite       map[string]string
+		stats          pages.Stats
+		expectedUrls   []string
+		workerLimit    int
+		urlsInProgress []string
 	}{
 		{"one_level_deep", 2, "http://it.works/main",
 			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
 			[]string{
 				"/main",
 				"/main/a.html",
-				"/main/b.html"}},
+				"/main/b.html"}, 2, []string{"/main/a.html", "/main/b.html"}},
+		{"waiting for C before A", 3, "http://it.works/main",
+			metasite, pages.Stats{LinksFound: 0, PageCount: 0, TotalBytes: 0},
+			[]string{
+				"/main",
+				"/main/a.html",
+				"/main/b.html",
+				"/main/b/c.html"}, 2, []string{"/main/a.html"}},
 	}
 
 	for _, item := range cases {
@@ -89,7 +104,10 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 					case <-release:
 						//Allow cleanup to interrupt a blocked arrival notification
 					}
-					<-release
+					if slices.Contains(item.urlsInProgress, r.URL.Path) {
+						<-release
+					}
+
 				}
 
 				handler(w, r)
@@ -141,7 +159,7 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 			timer := time.After(timeout)
 
 			go func() {
-				stats, failure = crawler.crawl(ctx, workerLimitByDefault)
+				stats, failure = crawler.crawl(ctx, item.workerLimit)
 				close(crawlery)
 			}()
 
@@ -173,6 +191,78 @@ func TestCrawlConcurrentRequests(t *testing.T) {
 		})
 
 	}
+
+}
+
+func TestScheduleJobsCancellation(t *testing.T) {
+
+	synctest.Test(t, func(t *testing.T) {
+
+		buffer := make([]pages.Item, 2)
+		page0 := pages.Item{URL: "http://it.works/main/a.html", Level: 1}
+		page1 := pages.Item{URL: "http://it.works/main/b.html", Level: 1}
+		buffer[0] = page0
+		buffer[1] = page1
+
+		ctx, cancel_ctx := context.WithCancel(context.Background())
+		defer cancel_ctx()
+
+		source := make(chan (pages.Item))
+
+		// channel representing worker
+		jobCompletion := make(chan (struct{}), 1)
+
+		// helps observing when scheduling returns
+		schedulerDone := make(chan (struct{}))
+
+		crawler := Crawler{
+			buffer: pages.Buffer{Items: buffer},
+		}
+
+		go func() {
+			scheduleJobs(ctx, &crawler, source, jobCompletion)
+			close(schedulerDone)
+		}()
+
+		// unfinished job case
+
+		received := <-source
+		cancel_ctx()
+		synctest.Wait()
+
+		select {
+		case <-schedulerDone:
+			t.Fatal("scheduler returned before the dispatched job completed")
+		default:
+		}
+
+		// simulating the worker finishing the accepted job
+		jobCompletion <- struct{}{}
+		synctest.Wait()
+
+		// check if scheduler has returned
+
+		select {
+		case <-schedulerDone:
+		default:
+			t.Fatal("scheduler hasn't returned after the dispatched job completion")
+		}
+
+		if received != page0 {
+			t.Errorf("dispatched page: expected %+v, got %+v",
+				page0, received)
+		}
+
+		if len(crawler.buffer.Items) != 1 {
+			t.Fatalf("queued pages: expected 1, got %d", len(crawler.buffer.Items))
+		}
+
+		if crawler.buffer.Items[0] != page1 {
+			t.Errorf("remaining page mismatch: expected %+v, got %+v",
+				page1, crawler.buffer.Items[0])
+		}
+
+	})
 
 }
 
