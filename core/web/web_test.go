@@ -6,8 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.org/x/time/rate"
 )
 
 func TestFetcherInit(t *testing.T) {
@@ -214,5 +219,157 @@ func TestFetch(t *testing.T) {
 		}
 
 	}
+
+}
+
+func TestFetcherRateLimiting(t *testing.T) {
+
+	synctest.Test(t, func(t *testing.T) {
+
+		fetcherCallsCount := 3
+		start := time.Now()
+		starts := make(chan time.Duration, fetcherCallsCount)
+		results := make(chan error, fetcherCallsCount)
+
+		fakeTransport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+
+			starts <- time.Since(start)
+
+			header := make(http.Header)
+			header.Set(ContentTypeFieldName, HtmlHeaderValue)
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     header,
+				Body:       http.NoBody,
+				Request:    request,
+			}, nil
+
+		})
+
+		fetcherConfig := FetcherConfig{
+			Client: &http.Client{
+				Transport: fakeTransport,
+			},
+			Limiter:          rate.NewLimiter(rate.Every(time.Millisecond*200), 1),
+			AdmissionContext: context.Background(),
+		}
+
+		fetcher := Fetcher{}
+		fetcher.Init(&fetcherConfig)
+
+		for range fetcherCallsCount {
+			go func() {
+
+				_, err := fetcher.Fetch(context.Background(), testUrl)
+				results <- err
+
+			}()
+
+		}
+
+		for range fetcherCallsCount {
+			if err := <-results; err != nil {
+				t.Errorf("Fetch failed: %v", err)
+			}
+		}
+
+		if len(starts) != fetcherCallsCount {
+			t.Fatalf("recorded starts mismatch - expected : %v, got: %v",
+				fetcherCallsCount, len(starts))
+		}
+
+		actualStarts := make([]time.Duration, 0, fetcherCallsCount)
+
+		for range fetcherCallsCount {
+			actualStarts = append(actualStarts, <-starts)
+		}
+
+		expectedStarts := []time.Duration{
+			0,
+			200 * time.Millisecond,
+			400 * time.Millisecond,
+		}
+
+		if !slices.Equal(actualStarts, expectedStarts) {
+			t.Errorf("start times mismatch: expected %v, got %v", expectedStarts, actualStarts)
+		}
+
+	})
+
+}
+
+func TestRoundTripAdmissionCancellationAfterDelegation(t *testing.T) {
+
+	/*
+		Request reaches the underlying transport
+		→ cancel admission
+		→ active request stays running
+		→ cancel the request’s own context
+		→ active request returns context.Canceled */
+
+	synctest.Test(t, func(t *testing.T) {
+
+		admissionCtx, cancelAdmission := context.WithCancel(context.Background())
+		defer cancelAdmission()
+		requestCtx, cancelRequest := context.WithCancel(context.Background())
+		defer cancelRequest()
+
+		r8Limiter := rate.NewLimiter(rate.Every(time.Millisecond*200), 1)
+
+		started := make(chan context.Context, 1)
+		results := make(chan error, 1)
+
+		fakeTransport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			started <- request.Context()
+			<-request.Context().Done()
+			return nil, request.Context().Err()
+		})
+
+		request, err := http.NewRequestWithContext(
+			requestCtx, http.MethodGet, testUrl, nil,
+		)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		transport := rateLimitedTransport{
+			base:             fakeTransport,
+			limiter:          r8Limiter,
+			admissionContext: admissionCtx,
+		}
+
+		go func() {
+			_, err := transport.RoundTrip(request)
+			results <- err
+		}()
+
+		delegatedCtx := <-started
+		cancelAdmission()
+		synctest.Wait()
+		if err := delegatedCtx.Err(); err != nil {
+			t.Errorf("admission cancellation affected active request: %v", err)
+		}
+
+		select {
+		case err := <-results:
+			t.Fatalf("request returned after admission cancellation: %v", err)
+		default:
+		}
+
+		cancelRequest()
+		synctest.Wait()
+
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("expected request cancellation, got %v", err)
+			}
+		default:
+			t.Fatal("request failed to return after request cancellation")
+		}
+
+	})
 
 }
