@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/MikeFilimonov/go-pwc/config"
 	"github.com/MikeFilimonov/go-pwc/core/links"
@@ -29,8 +32,16 @@ func main() {
 		os.Exit(2)
 	}
 
-	stats, err := site.Crawl(input, params.MaxDepth)
-	if err != nil {
+	backgroundCtx := context.Background()
+	ctx, stopSignals := signal.NotifyContext(backgroundCtx, os.Interrupt,
+		syscall.SIGTERM)
+	defer stopSignals()
+
+	rateLimitingParams := site.RateLimitingParams{
+		RequestInterval: params.RequestInterval,
+		BurstCapacity:   params.BurstCapacity}
+	stats, err := site.Crawl(ctx, input, params.MaxDepth, params.ShutdownTimeout, rateLimitingParams)
+	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Println(err)
 		os.Exit(1)
 	}

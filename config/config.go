@@ -5,38 +5,61 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 )
 
 type Config struct {
-	MaxDepth   int
-	InitialURL string
+	MaxDepth        int
+	InitialURL      string
+	ShutdownTimeout time.Duration
+	RequestInterval time.Duration
+	BurstCapacity   int
 }
 
-const defaultMaxDepth int = 5
+const (
+	defaultMaxDepth            int           = 5
+	defaultShutdownTimeout     time.Duration = 10 * time.Second
+	defaultRateLimitingTimeout time.Duration = 200 * time.Millisecond
+	defaultBurstCapacity       int           = 1
+)
 
 func Load(args []string, output io.Writer) (*Config, error) {
 
 	set := flag.NewFlagSet("pwc", flag.ContinueOnError)
 
-	usage := "parallel web crawler max depth (5, by default)"
+	maxDepthHelp := "parallel web crawler max depth (default: 5)"
+	timeoutHelp := "time allowed for active requests to finish after stopping, before cancellation (default: 10s)"
+	rateLimiterHelp := "the pace of starting page loads(default: 200ms)"
+	burstCapacityHelp := "max number of pages loaded simultaneously(default: 1) "
+
 	maxDepth := defaultMaxDepth
+	shutdownTimeout := defaultShutdownTimeout
+	rateLimitingTimeout := defaultRateLimitingTimeout
+	burstCapacity := defaultBurstCapacity
 
 	set.SetOutput(output)
 
-	set.Func("maxDepth", usage, func(value string) error {
+	flags := []struct {
+		name        string
+		description string
+		callback    func(string) error
+	}{
+		{"maxDepth", maxDepthHelp, handleFlag(&maxDepth, strconv.Atoi,
+			func(input int) bool { return input > 0 }, "maxDepth should be positive")},
+		{"shutdownTimeout", timeoutHelp, handleFlag(&shutdownTimeout, time.ParseDuration,
+			func(input time.Duration) bool { return input >= time.Second*0 },
+			"please, use a non-negative graceful shutdown duration period")},
+		{"requestInterval", rateLimiterHelp, handleFlag(&rateLimitingTimeout, time.ParseDuration,
+			func(input time.Duration) bool {
+				return input > time.Second*0
+			}, "please, use a positive rate-limiting interval")},
+		{"burstCapacity", burstCapacityHelp, handleFlag(&burstCapacity, strconv.Atoi,
+			func(input int) bool { return input > 0 }, "please, use a positive burst capacity size")},
+	}
 
-		result, err := strconv.Atoi(value)
-		if err != nil {
-			return err
-		}
-		if result <= 0 {
-			return fmt.Errorf("please, use a positive number instead")
-		}
-		maxDepth = result
-
-		return nil
-
-	})
+	for _, v := range flags {
+		set.Func(v.name, v.description, v.callback)
+	}
 
 	set.Usage = func() {
 
@@ -58,9 +81,33 @@ func Load(args []string, output io.Writer) (*Config, error) {
 	}
 
 	config := Config{
-		MaxDepth:   maxDepth,
-		InitialURL: set.Arg(0),
+		InitialURL:      set.Arg(0),
+		MaxDepth:        maxDepth,
+		ShutdownTimeout: shutdownTimeout,
+		RequestInterval: rateLimitingTimeout,
+		BurstCapacity:   burstCapacity,
 	}
 
 	return &config, nil
+}
+
+func handleFlag[T any](result *T, parse func(string) (T, error),
+	isValid func(T) bool, help string) func(string) error {
+
+	return func(input string) error {
+
+		parsedValue, err := parse(input)
+		if err != nil {
+			return err
+		}
+
+		if !isValid(parsedValue) {
+			return fmt.Errorf("%s: %v", help, parsedValue)
+		}
+
+		*result = parsedValue
+		return nil
+
+	}
+
 }
