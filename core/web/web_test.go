@@ -49,7 +49,7 @@ func TestFetcherInit(t *testing.T) {
 		}
 
 		if transp.MaxIdleConns != item.maxIdleConns {
-			t.Errorf("%s: connection capacity per host differs: expected %v, got %v",
+			t.Errorf("%s: total idle connection capacity: expected %v, got %v",
 				item.name,
 				item.maxIdleConns,
 				transp.MaxIdleConns)
@@ -63,6 +63,89 @@ func TestFetcherInit(t *testing.T) {
 
 	}
 
+	t.Run("supplied client with limiter", func(t *testing.T) {
+
+		defaultTimeout := 3 * time.Second
+
+		transport := &http.Transport{}
+		suppliedClient := &http.Client{
+			Transport: transport,
+			Timeout:   defaultTimeout,
+		}
+
+		initialLimiter := rate.NewLimiter(rate.Every(200*time.Millisecond), 1)
+
+		config := &FetcherConfig{
+			Client:  suppliedClient,
+			Limiter: initialLimiter,
+		}
+		fetcher := &Fetcher{}
+		fetcher.Init(config)
+
+		if suppliedClient.Transport != transport {
+			t.Error("Init changed the supplied client's transport")
+		}
+
+		if fetcher.client == suppliedClient {
+			t.Error("Init reused the supplied client")
+		}
+
+		if fetcher.client.Timeout != defaultTimeout {
+			t.Errorf("Fetcher client timeout: expected %v, got %v",
+				defaultTimeout, fetcher.client.Timeout)
+		}
+
+		if fetcher.ownsTransport {
+			t.Error("Fetcher claims ownership of the supplied transport")
+		}
+
+		wrapper, ok := fetcher.client.Transport.(*rateLimitedTransport)
+		if !ok {
+			t.Fatalf("After first Init, transport has type %T, want *rateLimitedTransport",
+				fetcher.client.Transport)
+		}
+
+		if wrapper.base != transport {
+			t.Error("First wrapper does not use the supplied transport")
+		}
+
+		if wrapper.limiter != initialLimiter {
+			t.Error("First wrapper does not use the initial limiter")
+		}
+
+		// second init
+		newLimiter := rate.NewLimiter(rate.Every(200*time.Millisecond), 1)
+		fetcher.Init(&FetcherConfig{Limiter: newLimiter})
+
+		newWrapper, ok := fetcher.client.Transport.(*rateLimitedTransport)
+		if !ok {
+			t.Fatalf("After second Init, transport has type %T, want *rateLimitedTransport",
+				fetcher.client.Transport)
+		}
+
+		if newWrapper.base != transport {
+			t.Errorf("After second Init, wrapper base has type %T, want the original transport",
+				newWrapper.base)
+		}
+
+		if newWrapper.limiter != newLimiter {
+			t.Error("Second Init did not set the new limiter")
+		}
+
+		backedUpClient := fetcher.client
+		backedUpClientTransport := fetcher.client.Transport
+
+		fetcher.Init(nil)
+		if fetcher.client != backedUpClient {
+			t.Error("Init(nil) replaced the configured client")
+		}
+
+		if fetcher.client.Transport != backedUpClientTransport {
+			t.Error("Init(nil) replaced the configured transport")
+		}
+
+	})
+
 }
 
 func TestFetcherCleanup(t *testing.T) {
@@ -73,10 +156,17 @@ func TestFetcherCleanup(t *testing.T) {
 		ownsTransport       bool
 		maxIdleConnsPerHost int
 		expectedConnCount   int
+		rateLimiter         *rate.Limiter
 	}{
-		{"injected_transport", &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone()}, false, 15, 1},
-		{"owns_transport", nil, true, 20, 1},
+		{"injected_transport_no_limiter", &http.Client{
+			Transport: http.DefaultTransport.(*http.Transport).Clone()}, false, 15, 1,
+			nil},
+		{"injected_transport_with_limiter", &http.Client{
+			Transport: http.DefaultTransport.(*http.Transport).Clone()}, false, 15, 1,
+			rate.NewLimiter(rate.Every(200*time.Millisecond), 3)},
+		{"owns_transport_no_limiter", nil, true, 20, 1, nil},
+		{"owns_transport_with_limiter", nil, true, 20, 1,
+			rate.NewLimiter(rate.Every(200*time.Millisecond), 3)},
 	}
 
 	for _, item := range cases {
@@ -87,6 +177,7 @@ func TestFetcherCleanup(t *testing.T) {
 		fetcher.Init(&FetcherConfig{
 			Client:              item.client,
 			MaxIdleConnsPerHost: item.maxIdleConnsPerHost,
+			Limiter:             item.rateLimiter,
 		})
 		t.Cleanup(fetcher.Cleanup)
 
